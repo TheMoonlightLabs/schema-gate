@@ -132,6 +132,7 @@ export async function handleRequest(request, env = {}, fetchImpl = globalThis.fe
 
     // 1. Timing-safe Stripe / Owner API-Key rail
     let rail = null;
+    let paymentResponseHeader = null;
     const keys = (env.SCHEMAGATE_API_KEYS || "").split(",").map((k) => k.trim()).filter(Boolean);
     const auth = request.headers.get("authorization") || "";
     const apiKey = request.headers.get("x-api-key") || (auth.startsWith("Bearer ") ? auth.slice(7).trim() : "");
@@ -175,6 +176,20 @@ export async function handleRequest(request, env = {}, fetchImpl = globalThis.fe
         if (!vData?.isValid) {
           return json({ ...challengeBody, invalidReason: vData?.invalidReason || "Facilitator rejected payment" }, 402, { "PAYMENT-REQUIRED": headerValue });
         }
+        const sRes = await fetchImpl(`${facilitator.replace(/\/+$/, "")}/settle`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ x402Version: parsedSig.payload.x402Version, paymentPayload: parsedSig.payload, paymentRequirements: requirement }),
+        });
+        const sData = sRes.ok ? await sRes.json() : null;
+        if (!sData?.success) {
+          return json({ ...challengeBody, invalidReason: sData?.errorReason || "Facilitator settlement failed" }, 402, { "PAYMENT-REQUIRED": headerValue });
+        }
+        paymentResponseHeader = utf8ToBase64(JSON.stringify({
+          success: true,
+          transaction: sData.transaction || null,
+          network: sData.network || network,
+        }));
         rail = "x402";
       } catch (err) {
         return json({ ...challengeBody, invalidReason: `Facilitator unreachable: ${err.message}` }, 402, { "PAYMENT-REQUIRED": headerValue });
@@ -204,7 +219,11 @@ export async function handleRequest(request, env = {}, fetchImpl = globalThis.fe
         breakingTotal += res.summary.breakingCount;
         return { id: item.id ?? `diff-${idx + 1}`, ...res };
       });
-      return json({ ok: breakingTotal === 0, rail, count: results.length, breakingTotal, results }, 200);
+      return json(
+        { ok: breakingTotal === 0, rail, count: results.length, breakingTotal, results },
+        200,
+        paymentResponseHeader ? { "PAYMENT-RESPONSE": paymentResponseHeader } : {}
+      );
     } catch (err) {
       return json({ ok: false, error: err.message }, 400);
     }
