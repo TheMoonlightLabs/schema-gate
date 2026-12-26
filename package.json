@@ -1,0 +1,13 @@
+{
+  "name": "schema-gate",
+  "version": "0.1.0",
+  "description": "Zero-dependency JSON Schema & OpenAPI breaking-change detector",
+  "type": "module",
+  "bin": {
+    "schema-gate": "./src/cli.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "license": "MIT"
+}
