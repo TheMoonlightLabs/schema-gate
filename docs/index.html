@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>schema-gate — JSON Schema & OpenAPI Breaking-Change Detector</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --danger: #f85149;
+      --ok: #3fb950;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+      max-width: 1100px;
+      margin-inline: auto;
+    }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+    h1 { margin: 0; font-size: 1.5rem; }
+    .subtitle { color: var(--muted); font-size: 0.9rem; margin-top: 4px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 768px) { .grid { grid-template-columns: 1fr; } }
+    textarea {
+      width: 100%;
+      height: 280px;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      resize: vertical;
+    }
+    label { display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.9rem; }
+    .controls { display: flex; align-items: center; gap: 12px; margin: 16px 0; flex-wrap: wrap; }
+    button {
+      background: var(--accent);
+      color: #0d1117;
+      border: none;
+      border-radius: 6px;
+      padding: 8px 16px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+    .results {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      margin-top: 16px;
+    }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 600; }
+    .badge.ok { background: rgba(63, 185, 80, 0.15); color: var(--ok); }
+    .badge.fail { background: rgba(248, 81, 73, 0.15); color: var(--danger); }
+    ul { list-style: none; padding: 0; margin: 12px 0 0; }
+    li { padding: 8px 10px; border-left: 3px solid var(--border); margin-bottom: 8px; background: rgba(255,255,255,0.02); font-size: 13px; }
+    li.breaking { border-left-color: var(--danger); }
+    li.info { border-left-color: var(--accent); }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>schema-gate</h1>
+      <div class="subtitle">Zero-dependency JSON Schema &amp; OpenAPI 3.x breaking-change detector</div>
+    </div>
+    <div>
+      <a href="https://github.com/TheMoonlightLabs/schema-gate" style="color: var(--accent); text-decoration: none; font-size: 0.9rem;">GitHub Repo &rarr;</a>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div>
+      <label for="oldSchema">Old Schema / OpenAPI (JSON)</label>
+      <textarea id="oldSchema"></textarea>
+    </div>
+    <div>
+      <label for="newSchema">New Schema / OpenAPI (JSON)</label>
+      <textarea id="newSchema"></textarea>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button id="runBtn">Check Breaking Changes</button>
+    <button id="loadOpenApiBtn" class="secondary">Load OpenAPI Example</button>
+    <label style="display:flex; align-items:center; gap:6px; margin:0; font-weight:400;">
+      <input type="checkbox" id="strictMode" /> Strict mode (format changes)
+    </label>
+  </div>
+
+  <div class="results" id="results">
+    <span style="color: var(--muted);">Click "Check Breaking Changes" to run against the live Worker API.</span>
+  </div>
+
+  <script>
+    const API_URL = "https://an-kai-schema-gate.moonlightlabs.workers.dev/diff";
+    const oldEl = document.getElementById("oldSchema");
+    const newEl = document.getElementById("newSchema");
+    const resultsEl = document.getElementById("results");
+
+    const defaultOld = {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "string" },
+        score: { type: ["number", "null"], minimum: 0, maximum: 100 },
+        status: { type: "string", enum: ["open", "closed", "pending"] }
+      }
+    };
+    const defaultNew = {
+      type: "object",
+      required: ["id", "role"],
+      properties: {
+        id: { type: "string" },
+        role: { type: "string" },
+        score: { type: "number", minimum: 10, maximum: 100 },
+        status: { type: "string", enum: ["open", "closed"] }
+      }
+    };
+
+    oldEl.value = JSON.stringify(defaultOld, null, 2);
+    newEl.value = JSON.stringify(defaultNew, null, 2);
+
+    document.getElementById("loadOpenApiBtn").addEventListener("click", () => {
+      oldEl.value = JSON.stringify({
+        openapi: "3.0.3",
+        paths: { "/users": { get: {}, post: {} }, "/legacy": { get: {} } }
+      }, null, 2);
+      newEl.value = JSON.stringify({
+        openapi: "3.0.3",
+        paths: { "/users": { get: {} }, "/v2/users": { get: {} } }
+      }, null, 2);
+    });
+
+    document.getElementById("runBtn").addEventListener("click", async () => {
+      resultsEl.innerHTML = "Running diff...";
+      try {
+        const oldDoc = JSON.parse(oldEl.value);
+        const newDoc = JSON.parse(newEl.value);
+        const strict = document.getElementById("strictMode").checked;
+        const res = await fetch(API_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ old: oldDoc, new: newDoc, strict })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          resultsEl.innerHTML = `<span class="badge fail">Error</span> ${data.error || res.statusText}`;
+          return;
+        }
+        const badge = data.ok
+          ? `<span class="badge ok">PASS (0 breaking)</span>`
+          : `<span class="badge fail">FAIL (${data.summary.breakingCount} breaking)</span>`;
+        const items = [
+          ...data.breaking.map(b => `<li class="breaking"><strong>[BREAKING]</strong> <code>${b.rule}</code> @ <code>${b.path}</code> — ${b.message}</li>`),
+          ...data.nonBreaking.map(n => `<li class="info"><strong>[INFO]</strong> <code>${n.rule}</code> @ <code>${n.path}</code> — ${n.message}</li>`)
+        ].join("");
+        resultsEl.innerHTML = `${badge} <span style="color:var(--muted); margin-left:8px;">${data.summary.nonBreakingCount} non-breaking</span><ul>${items || "<li>No changes detected.</li>"}</ul>`;
+      } catch (err) {
+        resultsEl.innerHTML = `<span class="badge fail">Error</span> ${err.message}`;
+      }
+    });
+  </script>
+</body>
+</html>
