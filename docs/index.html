@@ -145,8 +145,35 @@
       }, null, 2);
     });
 
+    function renderError(message) {
+      resultsEl.replaceChildren();
+      const badge = document.createElement("span");
+      badge.className = "badge fail";
+      badge.textContent = "Error";
+      resultsEl.appendChild(badge);
+      resultsEl.appendChild(document.createTextNode(" " + String(message ?? "Unknown error")));
+    }
+
+    function renderDiffItem(cls, label, item) {
+      const li = document.createElement("li");
+      li.className = cls;
+      const strong = document.createElement("strong");
+      strong.textContent = `[${label}]`;
+      const ruleCode = document.createElement("code");
+      ruleCode.textContent = String(item.rule ?? "");
+      const pathCode = document.createElement("code");
+      pathCode.textContent = String(item.path ?? "");
+      li.appendChild(strong);
+      li.appendChild(document.createTextNode(" "));
+      li.appendChild(ruleCode);
+      li.appendChild(document.createTextNode(" @ "));
+      li.appendChild(pathCode);
+      li.appendChild(document.createTextNode(` — ${String(item.message ?? "")}`));
+      return li;
+    }
+
     document.getElementById("runBtn").addEventListener("click", async () => {
-      resultsEl.innerHTML = "Running diff...";
+      resultsEl.textContent = "Running diff...";
       try {
         const oldDoc = JSON.parse(oldEl.value);
         const newDoc = JSON.parse(newEl.value);
@@ -158,19 +185,35 @@
         });
         const data = await res.json();
         if (!res.ok) {
-          resultsEl.innerHTML = `<span class="badge fail">Error</span> ${data.error || res.statusText}`;
+          renderError(data.error || res.statusText);
           return;
         }
-        const badge = data.ok
-          ? `<span class="badge ok">PASS (0 breaking)</span>`
-          : `<span class="badge fail">FAIL (${data.summary.breakingCount} breaking)</span>`;
-        const items = [
-          ...data.breaking.map(b => `<li class="breaking"><strong>[BREAKING]</strong> <code>${b.rule}</code> @ <code>${b.path}</code> — ${b.message}</li>`),
-          ...data.nonBreaking.map(n => `<li class="info"><strong>[INFO]</strong> <code>${n.rule}</code> @ <code>${n.path}</code> — ${n.message}</li>`)
-        ].join("");
-        resultsEl.innerHTML = `${badge} <span style="color:var(--muted); margin-left:8px;">${data.summary.nonBreakingCount} non-breaking</span><ul>${items || "<li>No changes detected.</li>"}</ul>`;
+        resultsEl.replaceChildren();
+        const badge = document.createElement("span");
+        badge.className = data.ok ? "badge ok" : "badge fail";
+        badge.textContent = data.ok
+          ? "PASS (0 breaking)"
+          : `FAIL (${data.summary.breakingCount} breaking)`;
+        const countSpan = document.createElement("span");
+        countSpan.style.color = "var(--muted)";
+        countSpan.style.marginLeft = "8px";
+        countSpan.textContent = `${data.summary.nonBreakingCount} non-breaking`;
+        const ul = document.createElement("ul");
+        const breaking = Array.isArray(data.breaking) ? data.breaking : [];
+        const nonBreaking = Array.isArray(data.nonBreaking) ? data.nonBreaking : [];
+        if (breaking.length === 0 && nonBreaking.length === 0) {
+          const emptyLi = document.createElement("li");
+          emptyLi.textContent = "No changes detected.";
+          ul.appendChild(emptyLi);
+        } else {
+          for (const b of breaking) ul.appendChild(renderDiffItem("breaking", "BREAKING", b));
+          for (const n of nonBreaking) ul.appendChild(renderDiffItem("info", "INFO", n));
+        }
+        resultsEl.appendChild(badge);
+        resultsEl.appendChild(countSpan);
+        resultsEl.appendChild(ul);
       } catch (err) {
-        resultsEl.innerHTML = `<span class="badge fail">Error</span> ${err.message}`;
+        renderError(err.message);
       }
     });
   </script>
