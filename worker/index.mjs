@@ -7,34 +7,208 @@
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, PAYMENT-SIGNATURE",
+  "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE",
 };
 
 const MAX_BODY_BYTES = 256 * 1024;
+const MAX_BATCH_DIFFS = 50;
+const MAX_SIG_HEADER_BYTES = 16 * 1024;
+const DEFAULT_FACILITATOR_URL = "https://x402.org/facilitator";
+const DEFAULT_NETWORK = "eip155:84532";
+const DEFAULT_USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const _encoder = new TextEncoder();
+const _decoder = new TextDecoder("utf-8", { fatal: true });
 
-export default {
-  async fetch(request) {
-    if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+function timingSafeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const ba = _encoder.encode(a);
+  const bb = _encoder.encode(b);
+  let diff = ba.length ^ bb.length;
+  const max = Math.max(ba.length, bb.length);
+  for (let i = 0; i < max; i++) {
+    diff |= (i < ba.length ? ba[i] : 0) ^ (i < bb.length ? bb[i] : 0);
+  }
+  return diff === 0;
+}
+
+function utf8ToBase64(str) {
+  const bytes = _encoder.encode(str);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function parsePaymentSignature(headerValue) {
+  if (typeof headerValue !== "string" || !headerValue.trim() || headerValue.length > MAX_SIG_HEADER_BYTES) {
+    return { ok: false, error: "Invalid or oversized PAYMENT-SIGNATURE header" };
+  }
+  try {
+    const bin = atob(headerValue.trim());
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const parsed = JSON.parse(_decoder.decode(bytes), (k, v) => (FORBIDDEN_KEYS.has(k) ? undefined : v));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, error: "PAYMENT-SIGNATURE must decode to a JSON object" };
+    }
+    if ((parsed.x402Version !== 1 && parsed.x402Version !== 2) || typeof parsed.scheme !== "string" || typeof parsed.network !== "string" || !parsed.payload || typeof parsed.payload !== "object") {
+      return { ok: false, error: "Malformed x402 payment payload" };
+    }
+    return { ok: true, payload: parsed };
+  } catch (err) {
+    return { ok: false, error: `Invalid PAYMENT-SIGNATURE: ${err.message}` };
+  }
+}
+
+function buildWellKnownX402(env = {}) {
+  const payTo = env.PAY_TO_ADDRESS || "0x0000000000000000000000000000000000000000";
+  const network = env.X402_NETWORK || DEFAULT_NETWORK;
+  const facilitator = env.X402_FACILITATOR_URL || DEFAULT_FACILITATOR_URL;
+  return {
+    x402Version: 2,
+    service: "schema-gate",
+    version: "0.1.0",
+    repo: "https://github.com/TheMoonlightLabs/schema-gate",
+    facilitator,
+    ownerConfigured: payTo !== "0x0000000000000000000000000000000000000000",
+    rails: {
+      x402: { enabled: true, network, asset: DEFAULT_USDC, facilitator },
+      stripe: { enabled: true, authHeaders: ["X-API-Key", "Authorization: Bearer <key>"] },
+    },
+    resources: [
+      {
+        route: "POST /batch",
+        description: "Batch JSON Schema & OpenAPI breaking-change diff (up to 50 pairs)",
+        scheme: "exact",
+        network,
+        asset: DEFAULT_USDC,
+        maxAmountRequired: "2000",
+        priceDisplay: "$0.002 USDC",
+        payTo,
+      },
+    ],
+  };
+}
+
+export async function handleRequest(request, env = {}, fetchImpl = globalThis.fetch) {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
+  const url = new URL(request.url);
+
+  if (request.method === "GET" && url.pathname === "/health") {
+    return json({ ok: true, service: "schema-gate", version: "0.1.0", repo: "https://github.com/TheMoonlightLabs/schema-gate" });
+  }
+
+  if (request.method === "GET" && url.pathname === "/.well-known/x402") {
+    return json(buildWellKnownX402(env), 200);
+  }
+
+  if (request.method === "GET" && url.pathname === "/") {
+    return json({
+      service: "schema-gate",
+      version: "0.1.0",
+      endpoints: {
+        "GET /health": "Health check",
+        "GET /.well-known/x402": "x402 v2 machine-readable pricing & rail discovery manifest",
+        "POST /diff": "Free: Diff { old, new, strict? } JSON Schema or OpenAPI 3.x documents",
+        "POST /batch": "Paid (x402 v2 / API key): Batch diff { diffs: [{ id?, old, new, strict? }] } (max 50)",
+      },
+      repo: "https://github.com/TheMoonlightLabs/schema-gate",
+    });
+  }
+
+  if (request.method === "POST" && url.pathname === "/batch") {
+    const contentLength = Number(request.headers.get("content-length") || "0");
+    if (contentLength > MAX_BODY_BYTES) {
+      return json({ ok: false, error: "Payload too large (max 256KB)" }, 413);
+    }
+    const raw = await request.text();
+    if (_encoder.encode(raw).length > MAX_BODY_BYTES) {
+      return json({ ok: false, error: "Payload too large (max 256KB)" }, 413);
     }
 
-    const url = new URL(request.url);
-
-    if (request.method === "GET" && url.pathname === "/health") {
-      return json({ ok: true, service: "schema-gate", version: "0.1.0" });
+    // 1. Timing-safe Stripe / Owner API-Key rail
+    let rail = null;
+    const keys = (env.SCHEMAGATE_API_KEYS || "").split(",").map((k) => k.trim()).filter(Boolean);
+    const auth = request.headers.get("authorization") || "";
+    const apiKey = request.headers.get("x-api-key") || (auth.startsWith("Bearer ") ? auth.slice(7).trim() : "");
+    if (apiKey && keys.some((k) => timingSafeEqual(apiKey, k))) {
+      rail = "api_key";
     }
 
-    if (request.method === "GET" && url.pathname === "/") {
-      return json({
-        service: "schema-gate",
-        version: "0.1.0",
-        endpoints: {
-          "GET /health": "Health check",
-          "POST /diff": "Diff { old, new, strict? } JSON Schema or OpenAPI 3.x documents",
-        },
-        repo: "https://github.com/TheMoonlightLabs/schema-gate",
+    // 2. x402 v2 PAYMENT-SIGNATURE rail
+    if (!rail) {
+      const payTo = env.PAY_TO_ADDRESS || "0x0000000000000000000000000000000000000000";
+      const network = env.X402_NETWORK || DEFAULT_NETWORK;
+      const facilitator = env.X402_FACILITATOR_URL || DEFAULT_FACILITATOR_URL;
+      const requirement = {
+        scheme: "exact",
+        network,
+        asset: DEFAULT_USDC,
+        payTo,
+        maxAmountRequired: "2000",
+        resource: request.url,
+        description: "Batch JSON Schema & OpenAPI breaking-change diff (up to 50 pairs)",
+        maxTimeoutSeconds: 60,
+      };
+      const challengeBody = { x402Version: 2, error: "Payment Required", accepts: [requirement], discovery: "/.well-known/x402" };
+      const headerValue = utf8ToBase64(JSON.stringify(challengeBody));
+
+      const sigHdr = request.headers.get("payment-signature");
+      if (!sigHdr) {
+        return json(challengeBody, 402, { "PAYMENT-REQUIRED": headerValue });
+      }
+      const parsedSig = parsePaymentSignature(sigHdr);
+      if (!parsedSig.ok) {
+        return json({ ...challengeBody, invalidReason: parsedSig.error }, 402, { "PAYMENT-REQUIRED": headerValue });
+      }
+      try {
+        const vRes = await fetchImpl(`${facilitator.replace(/\/+$/, "")}/verify`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ x402Version: parsedSig.payload.x402Version, paymentPayload: parsedSig.payload, paymentRequirements: requirement }),
+        });
+        const vData = vRes.ok ? await vRes.json() : null;
+        if (!vData?.isValid) {
+          return json({ ...challengeBody, invalidReason: vData?.invalidReason || "Facilitator rejected payment" }, 402, { "PAYMENT-REQUIRED": headerValue });
+        }
+        rail = "x402";
+      } catch (err) {
+        return json({ ...challengeBody, invalidReason: `Facilitator unreachable: ${err.message}` }, 402, { "PAYMENT-REQUIRED": headerValue });
+      }
+    }
+
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return json({ ok: false, error: "Invalid JSON body" }, 400);
+    }
+    if (!body || !Array.isArray(body.diffs) || body.diffs.length === 0) {
+      return json({ ok: false, error: "Request must include a non-empty 'diffs' array" }, 400);
+    }
+    if (body.diffs.length > MAX_BATCH_DIFFS) {
+      return json({ ok: false, error: `Batch exceeds maximum of ${MAX_BATCH_DIFFS} diffs` }, 400);
+    }
+
+    try {
+      let breakingTotal = 0;
+      const results = body.diffs.map((item, idx) => {
+        if (!item || !item.old || !item.new) {
+          throw new Error(`Diff item ${idx} must include 'old' and 'new' schema objects`);
+        }
+        const res = diffSchemas(item.old, item.new, { strict: Boolean(item.strict) });
+        breakingTotal += res.summary.breakingCount;
+        return { id: item.id ?? `diff-${idx + 1}`, ...res };
       });
+      return json({ ok: breakingTotal === 0, rail, count: results.length, breakingTotal, results }, 200);
+    } catch (err) {
+      return json({ ok: false, error: err.message }, 400);
     }
+  }
 
     if (request.method === "POST" && url.pathname === "/diff") {
       const contentLength = Number(request.headers.get("content-length") || "0");
@@ -73,15 +247,21 @@ export default {
     }
 
     return json({ ok: false, error: "Not found" }, 404);
+}
+
+export default {
+  async fetch(request, env) {
+    return handleRequest(request, env);
   },
 };
 
-function json(data, status = 200) {
+function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data, null, 2), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       ...CORS_HEADERS,
+      ...extraHeaders,
     },
   });
 }
