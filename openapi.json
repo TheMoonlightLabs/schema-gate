@@ -1,0 +1,69 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "schema-gate API",
+    "version": "0.1.0",
+    "description": "Zero-dependency JSON Schema & OpenAPI 3.x breaking-change detector.",
+    "license": {
+      "name": "MIT",
+      "url": "https://github.com/TheMoonlightLabs/schema-gate/blob/master/LICENSE"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://an-kai-schema-gate.moonlightlabs.workers.dev",
+      "description": "Public Cloudflare Worker"
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Health check",
+        "responses": {
+          "200": {
+            "description": "Service is healthy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": { "type": "boolean" },
+                    "service": { "type": "string" },
+                    "version": { "type": "string" }
+                  },
+                  "required": ["ok", "service", "version"]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/diff": {
+      "post": {
+        "summary": "Diff two JSON Schema or OpenAPI 3.x documents",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "old": { "type": "object", "description": "Baseline JSON Schema or OpenAPI 3.x document" },
+                  "new": { "type": "object", "description": "Candidate JSON Schema or OpenAPI 3.x document" },
+                  "strict": { "type": "boolean", "default": false }
+                },
+                "required": ["old", "new"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Diff result with breaking and nonBreaking arrays" },
+          "400": { "description": "Invalid JSON or missing old/new objects" },
+          "413": { "description": "Payload exceeds 256KB limit" }
+        }
+      }
+    }
+  }
+}
