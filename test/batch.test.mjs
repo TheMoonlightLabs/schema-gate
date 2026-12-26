@@ -52,8 +52,12 @@ test("POST /batch returns 402 + PAYMENT-REQUIRED when unpaid and 200 with valid 
   assert.equal(data.breakingTotal, 0);
 });
 
-test("POST /batch verifies x402 PAYMENT-SIGNATURE and enforces 50-diff cap", async () => {
-  const mockFetch = async () => new Response(JSON.stringify({ isValid: true }), { status: 200 });
+test("POST /batch verifies AND settles x402 PAYMENT-SIGNATURE and enforces 50-diff cap", async () => {
+  const mockFetch = async (url) => {
+    if (url.endsWith("/verify")) return new Response(JSON.stringify({ isValid: true }), { status: 200 });
+    if (url.endsWith("/settle")) return new Response(JSON.stringify({ success: true, transaction: "0xtx1", network: "eip155:84532" }), { status: 200 });
+    throw new Error("Unexpected URL");
+  };
   const sig = btoa(JSON.stringify({ x402Version: 2, scheme: "exact", network: "eip155:84532", payload: { sig: "0x1" } }));
 
   const okRes = await handleRequest(
@@ -66,7 +70,22 @@ test("POST /batch verifies x402 PAYMENT-SIGNATURE and enforces 50-diff cap", asy
     mockFetch
   );
   assert.equal(okRes.status, 200);
+  assert.ok(okRes.headers.get("PAYMENT-RESPONSE"));
   assert.equal((await okRes.json()).rail, "x402");
+
+  // Unsettled replay must return 402
+  const replayRes = await handleRequest(
+    new Request("https://sg.example/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "PAYMENT-SIGNATURE": sig },
+      body: JSON.stringify({ diffs: [{ id: "d1", old: OLD_SCHEMA, new: NEW_SCHEMA }] }),
+    }),
+    {},
+    async (url) => url.endsWith("/verify")
+      ? new Response(JSON.stringify({ isValid: true }), { status: 200 })
+      : new Response(JSON.stringify({ success: false, errorReason: "Replay" }), { status: 200 })
+  );
+  assert.equal(replayRes.status, 402);
 
   const tooMany = Array.from({ length: 51 }, (_, i) => ({ id: `d${i}`, old: OLD_SCHEMA, new: NEW_SCHEMA }));
   const capRes = await handleRequest(
