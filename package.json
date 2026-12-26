@@ -1,13 +1,43 @@
 {
-  "name": "schema-gate",
+  "name": "@themoonlightlabs/schema-gate",
   "version": "0.1.0",
-  "description": "Zero-dependency JSON Schema & OpenAPI breaking-change detector",
+  "description": "Zero-dependency JSON Schema & OpenAPI 3.x breaking-change detector",
   "type": "module",
   "bin": {
     "schema-gate": "./src/cli.mjs"
   },
+  "exports": {
+    ".": "./src/diff.mjs"
+  },
+  "files": [
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "json-schema",
+    "openapi",
+    "breaking-changes",
+    "schema-diff",
+    "cli",
+    "ci"
+  ],
+  "homepage": "https://themoonlightlabs.github.io/schema-gate/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TheMoonlightLabs/schema-gate.git"
+  },
+  "bugs": {
+    "url": "https://github.com/TheMoonlightLabs/schema-gate/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "license": "MIT"
 }
